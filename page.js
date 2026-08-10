@@ -1,89 +1,112 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 
-export default function Dashboard() {
-  const [items, setItems] = useState(null);
-  const [alerts, setAlerts] = useState([]);
+export default function ReorderList() {
+  const [reorders, setReorders] = useState(null);
+  const [summary, setSummary] = useState(null);
+  const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
 
+  async function load() {
+    const [r1, r2] = await Promise.all([fetch("/api/reorders"), fetch("/api/summary")]);
+    const d1 = await r1.json();
+    const d2 = await r2.json();
+    if (d1.error) setError(d1.error);
+    else setReorders(d1.reorders);
+    if (d2.summary) setSummary(d2.summary);
+  }
+
   useEffect(() => {
-    fetch("/api/items")
-      .then((r) => r.json())
-      .then((d) => (d.error ? setError(d.error) : setItems(d.items)))
-      .catch((e) => setError(String(e)));
-    fetch("/api/alerts")
-      .then((r) => r.json())
-      .then((d) => setAlerts(d.alerts || []))
-      .catch(() => {});
+    load().catch((e) => setError(String(e)));
   }, []);
 
-  const lastCount = items
-    ?.map((it) => it.latest_count?.counted_at)
-    .filter(Boolean)
-    .sort()
-    .pop();
+  async function generate() {
+    setGenerating(true);
+    setError("");
+    try {
+      const r = await fetch("/api/summary", { method: "POST" });
+      const d = await r.json();
+      if (d.error) setError(d.error);
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setGenerating(false);
+    }
+  }
 
-  const low = (items || []).filter(
-    (it) => it.latest_count && it.latest_count.quantity <= it.reorder_threshold
-  );
+  async function act(id, action) {
+    setError("");
+    const r = await fetch("/api/reorders", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, action }),
+    });
+    const d = await r.json();
+    if (d.error) setError(d.error);
+    await load();
+  }
+
+  const priClass = (p) => (p === "high" ? "high" : p === "medium" ? "medium" : "lowpri");
 
   return (
     <>
-      <h1>Dashboard</h1>
+      <h1>Reorder List</h1>
       <p className="sub">
-        Weekly supply inventory for Rest Care Home Services. Caregivers count on Sundays,
-        the app flags anything low, and Claude drafts the reorder list.
+        Claude reviews the count history and caregiver notes, then drafts a prioritized
+        reorder list. You adjust and mark items ordered; caregivers mark them received.
       </p>
 
-      {error && <p className="error">Error: {error}</p>}
-
       <div className="card">
-        <h2>Status</h2>
-        <p className="notice">
-          Last count submitted:{" "}
-          <strong>{lastCount ? new Date(lastCount).toLocaleDateString() : "no counts yet"}</strong>
-        </p>
-        <p style={{ marginTop: 12 }}>
-          <Link className="btn" href="/count">Start Count</Link>{" "}
-          <Link className="btn secondary" href="/reorder">Reorder List</Link>
-        </p>
+        <button className="btn" onClick={generate} disabled={generating}>
+          {generating ? "Asking Claude…" : "Generate Reorder Summary"}
+        </button>
+        {summary && (
+          <div style={{ marginTop: 12 }}>
+            <p className="notice">
+              Claude&apos;s summary from {new Date(summary.created_at).toLocaleString()}:
+            </p>
+            <div className="summary-box">{summary.content}</div>
+          </div>
+        )}
+        {error && <p className="error">{error}</p>}
       </div>
 
       <div className="card">
-        <h2>Low Stock ({low.length})</h2>
-        {!items && <p className="notice">Loading…</p>}
-        {items && low.length === 0 && <p className="notice">Nothing at or below its reorder threshold.</p>}
-        {low.length > 0 && (
+        <h2>Items to Order</h2>
+        {!reorders && <p className="notice">Loading…</p>}
+        {reorders && reorders.length === 0 && (
+          <p className="notice">No reorder items yet. Generate a summary above.</p>
+        )}
+        {reorders && reorders.length > 0 && (
           <table>
             <thead>
-              <tr><th>Item</th><th>Latest count</th><th>Threshold</th><th>Par</th></tr>
+              <tr><th>Item</th><th>Qty</th><th>Priority</th><th>Status</th><th></th></tr>
             </thead>
             <tbody>
-              {low.map((it) => (
-                <tr key={it.id}>
-                  <td>{it.name} <span className="badge low">LOW</span></td>
-                  <td>{it.latest_count.quantity}</td>
-                  <td>{it.reorder_threshold}</td>
-                  <td>{it.par_level}</td>
+              {reorders.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    {r.items?.name}
+                    <div className="notice">{r.items?.supplier}</div>
+                  </td>
+                  <td>{r.quantity}</td>
+                  <td><span className={`badge ${priClass(r.priority)}`}>{r.priority.toUpperCase()}</span></td>
+                  <td><span className="badge status">{r.status}</span></td>
+                  <td>
+                    {r.status === "suggested" && (
+                      <button className="btn small" onClick={() => act(r.id, "ordered")}>Mark Ordered</button>
+                    )}
+                    {r.status === "ordered" && (
+                      <button className="btn small secondary" onClick={() => act(r.id, "received")}>Mark Received</button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-      </div>
-
-      <div className="card">
-        <h2>Weekly Alerts</h2>
-        {alerts.length === 0 && (
-          <p className="notice">No alerts yet. The scheduled check runs every Sunday at 8 PM.</p>
-        )}
-        {alerts.map((a) => (
-          <div key={a.id} className={`alert ${a.kind === "all_clear" ? "all_clear" : ""}`}>
-            <strong>{new Date(a.created_at).toLocaleString()}:</strong> {a.content}
-          </div>
-        ))}
       </div>
     </>
   );
